@@ -1,0 +1,30 @@
+<form>
+    <field>
+        <id>rule.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>rule.description</id>
+        <label>Description</label>
+        <type>text</type>
+        <help>Used as the notification title.</help>
+    </field>
+    <field>
+        <id>rule.logfile</id>
+        <label>Log file</label>
+        <type>text</type>
+        <help>File to watch, for example /var/log/system/latest.log or /var/log/filter/latest.log.</help>
+    </field>
+    <field>
+        <id>rule.pattern</id>
+        <label>Pattern</label>
+        <type>text</type>
+        <help>Python regular expression matched against each new line. Example: (?i)kernel.*(panic|link state changed to DOWN)</help>
+    </field>
+    <field>
+        <id>rule.severity</id>
+        <label>Severity</label>
+        <type>dropdown</type>
+    </field>
+</form>

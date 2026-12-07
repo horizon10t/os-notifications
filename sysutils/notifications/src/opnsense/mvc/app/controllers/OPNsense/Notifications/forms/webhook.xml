@@ -1,0 +1,25 @@
+<form>
+    <field>
+        <id>notifications.webhook.enabled</id>
+        <label>Enable webhook</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.webhook.url</id>
+        <label>URL</label>
+        <type>text</type>
+        <help>Endpoint that receives a POST for each event. For Gotify include the app token: https://gotify.example/message?token=...</help>
+    </field>
+    <field>
+        <id>notifications.webhook.format</id>
+        <label>Format</label>
+        <type>dropdown</type>
+        <help>Generic JSON sends {event, severity, title, message, host, time, fields}.</help>
+    </field>
+    <field>
+        <id>notifications.webhook.min_severity</id>
+        <label>Send</label>
+        <type>dropdown</type>
+        <help>Only send events at or above this level. Failed logins and gateway warnings are &quot;warning&quot;, gateways going down is &quot;critical&quot;, the rest is &quot;info&quot;.</help>
+    </field>
+</form>

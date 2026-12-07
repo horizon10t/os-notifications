@@ -1,0 +1,249 @@
+<model>
+    <mount>//OPNsense/notifications</mount>
+    <version>1.0.0</version>
+    <description>Event notifications</description>
+    <items>
+        <general>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <hostname type="TextField">
+                <Mask>/^[^&lt;&gt;"\r\n]{0,64}$/</Mask>
+                <ValidationMessage>Use up to 64 characters, no quotes or angle brackets.</ValidationMessage>
+            </hostname>
+            <cooldown type="IntegerField">
+                <Default>60</Default>
+                <MinimumValue>0</MinimumValue>
+                <MaximumValue>86400</MaximumValue>
+                <Required>Y</Required>
+            </cooldown>
+            <extra_logs type="TextField">
+                <Mask>/^(\/[A-Za-z0-9._\/-]+)(\s*,\s*\/[A-Za-z0-9._\/-]+)*$/</Mask>
+                <ValidationMessage>Enter absolute file paths separated by commas.</ValidationMessage>
+            </extra_logs>
+            <update_check type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </update_check>
+        </general>
+        <events>
+            <webgui_login type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </webgui_login>
+            <webgui_fail type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </webgui_fail>
+            <webgui_logout type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </webgui_logout>
+            <ssh_login type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </ssh_login>
+            <ssh_fail type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </ssh_fail>
+            <console_login type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </console_login>
+            <privilege type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </privilege>
+            <config_change type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </config_change>
+            <gateway type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </gateway>
+            <boot type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </boot>
+            <trusted_networks type="NetworkField">
+                <Required>N</Required>
+                <AsList>Y</AsList>
+                <FieldSeparator>,</FieldSeparator>
+                <NetMaskAllowed>Y</NetMaskAllowed>
+                <ValidationMessage>Enter IP addresses or networks (CIDR).</ValidationMessage>
+            </trusted_networks>
+            <fail_threshold type="IntegerField">
+                <Default>1</Default>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>100</MaximumValue>
+                <Required>Y</Required>
+            </fail_threshold>
+            <fail_window type="IntegerField">
+                <Default>300</Default>
+                <MinimumValue>10</MinimumValue>
+                <MaximumValue>86400</MaximumValue>
+                <Required>Y</Required>
+            </fail_window>
+        </events>
+        <email>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <server type="TextField">
+                <Mask>/^[A-Za-z0-9.:\[\]_-]{1,253}$/</Mask>
+                <ValidationMessage>Enter a host name or IP address.</ValidationMessage>
+            </server>
+            <port type="PortField">
+                <Default>587</Default>
+                <Required>Y</Required>
+            </port>
+            <security type="OptionField">
+                <Default>starttls</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <starttls>STARTTLS (usually port 587)</starttls>
+                    <ssl>SSL/TLS (usually port 465)</ssl>
+                    <none>None (plain text, usually port 25)</none>
+                </OptionValues>
+            </security>
+            <verify_tls type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </verify_tls>
+            <username type="TextField"/>
+            <password type="TextField"/>
+            <sender type="EmailField"/>
+            <recipients type="TextField">
+                <Mask>/^[^@\s,;]+@[^@\s,;]+(\s*[,;]\s*[^@\s,;]+@[^@\s,;]+)*$/</Mask>
+                <ValidationMessage>Enter one or more email addresses separated by commas.</ValidationMessage>
+            </recipients>
+            <subject_prefix type="TextField">
+                <Default>[OPNsense]</Default>
+                <Mask>/^[^\r\n]{0,64}$/</Mask>
+            </subject_prefix>
+            <min_severity type="OptionField">
+                <Default>info</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <info>Everything (info and up)</info>
+                    <warning>Warnings and critical</warning>
+                    <critical>Critical only</critical>
+                </OptionValues>
+            </min_severity>
+        </email>
+        <telegram>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <bot_token type="TextField">
+                <Mask>/^\d+:[A-Za-z0-9_-]+$/</Mask>
+                <ValidationMessage>The bot token looks like 123456789:AAF... (from @BotFather).</ValidationMessage>
+            </bot_token>
+            <chat_id type="TextField">
+                <Mask>/^(-?\d+|@[A-Za-z0-9_]{5,})$/</Mask>
+                <ValidationMessage>Enter a numeric chat ID or a @channelname.</ValidationMessage>
+            </chat_id>
+            <min_severity type="OptionField">
+                <Default>info</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <info>Everything (info and up)</info>
+                    <warning>Warnings and critical</warning>
+                    <critical>Critical only</critical>
+                </OptionValues>
+            </min_severity>
+        </telegram>
+        <ntfy>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <server type="TextField">
+                <Default>https://ntfy.sh</Default>
+                <Required>Y</Required>
+                <Mask>/^https?:\/\/[^\s\/]+(\/[^\s]*)?$/</Mask>
+                <ValidationMessage>Enter the server URL, for example https://ntfy.sh</ValidationMessage>
+            </server>
+            <topic type="TextField">
+                <Mask>/^[A-Za-z0-9_-]{1,64}$/</Mask>
+                <ValidationMessage>Topics may use letters, digits, - and _ (up to 64).</ValidationMessage>
+            </topic>
+            <token type="TextField"/>
+            <min_severity type="OptionField">
+                <Default>info</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <info>Everything (info and up)</info>
+                    <warning>Warnings and critical</warning>
+                    <critical>Critical only</critical>
+                </OptionValues>
+            </min_severity>
+        </ntfy>
+        <webhook>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <url type="TextField">
+                <Mask>/^https?:\/\/\S+$/</Mask>
+                <ValidationMessage>Enter a http:// or https:// URL.</ValidationMessage>
+            </url>
+            <format type="OptionField">
+                <Default>json</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <json>Generic JSON</json>
+                    <slack>Slack / Mattermost / Rocket.Chat</slack>
+                    <discord>Discord</discord>
+                    <gotify>Gotify</gotify>
+                    <teams>Microsoft Teams (workflow)</teams>
+                </OptionValues>
+            </format>
+            <min_severity type="OptionField">
+                <Default>info</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <info>Everything (info and up)</info>
+                    <warning>Warnings and critical</warning>
+                    <critical>Critical only</critical>
+                </OptionValues>
+            </min_severity>
+        </webhook>
+        <rules>
+            <rule type="ArrayField">
+                <enabled type="BooleanField">
+                    <Default>1</Default>
+                    <Required>Y</Required>
+                </enabled>
+                <description type="TextField">
+                    <Required>Y</Required>
+                    <Mask>/^[^&lt;&gt;\r\n]{1,128}$/</Mask>
+                </description>
+                <logfile type="TextField">
+                    <Default>/var/log/system/latest.log</Default>
+                    <Required>Y</Required>
+                    <Mask>/^\/[A-Za-z0-9._\/-]+$/</Mask>
+                    <ValidationMessage>Enter an absolute file path.</ValidationMessage>
+                </logfile>
+                <pattern type="TextField">
+                    <Required>Y</Required>
+                    <Mask>/^[^\r\n]{1,512}$/</Mask>
+                </pattern>
+                <severity type="OptionField">
+                    <Default>warning</Default>
+                    <Required>Y</Required>
+                    <OptionValues>
+                        <info>Info</info>
+                        <warning>Warning</warning>
+                        <critical>Critical</critical>
+                    </OptionValues>
+                </severity>
+            </rule>
+        </rules>
+    </items>
+</model>

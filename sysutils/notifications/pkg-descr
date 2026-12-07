@@ -1,0 +1,7 @@
+Sends notifications when something happens on the firewall: web GUI and SSH
+logins (successful and failed), console logins, su/sudo, configuration
+changes, gateway up/down and reboots, plus your own log-pattern rules.
+
+Notifications go out by email (SMTP with STARTTLS/SSL), Telegram, ntfy or a
+webhook (JSON, Slack, Discord, Gotify). Everything is set up in the web UI;
+no extra packages are needed.

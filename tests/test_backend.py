@@ -1,0 +1,340 @@
+"""Unit tests for the os-notifications backend (run: python3 tests/test_backend.py).
+
+They need only the Python standard library and run on any OS; nothing is sent anywhere.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(HERE, '..', 'sysutils', 'notifications', 'src', 'opnsense', 'scripts', 'notifications')
+sys.path.insert(0, SCRIPTS)
+
+TMP = tempfile.mkdtemp(prefix='nf-test-')
+os.environ['NOTIFY_DATA_DIR'] = TMP
+
+import channels  # noqa: E402
+import common  # noqa: E402
+import events  # noqa: E402
+import notifyctl  # noqa: E402
+
+
+def cfg(**sections):
+    c = {s: dict(f) for s, f in common.SECTIONS.items()}
+    c['rules'] = sections.pop('rules', [])
+    for name, values in sections.items():
+        c[name].update(values)
+    return c
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def line5424(prog, msg):
+    return '<38>1 2026-12-07T21:00:00+13:00 fw.local %s 1234 - [meta sequenceId="7"] %s' % (prog, msg)
+
+
+class SyslogSplit(unittest.TestCase):
+    def test_rfc5424(self):
+        self.assertEqual(events.split_syslog(line5424('sshd', 'Accepted publickey for root from 10.0.0.2 port 5 ssh2')),
+                         ('sshd', 'Accepted publickey for root from 10.0.0.2 port 5 ssh2'))
+
+    def test_rfc5424_without_structured_data(self):
+        self.assertEqual(events.split_syslog('<13>1 2026-12-07T21:00:00Z fw audit 99 - - /index.php: hi'),
+                         ('audit', '/index.php: hi'))
+
+    def test_bsd(self):
+        self.assertEqual(events.split_syslog('Dec  7 21:00:00 fw sshd[123]: Invalid user bob from 1.2.3.4 port 22'),
+                         ('sshd', 'Invalid user bob from 1.2.3.4 port 22'))
+
+    def test_unknown(self):
+        self.assertEqual(events.split_syslog('garbage'), ('', 'garbage'))
+
+
+class Parsers(unittest.TestCase):
+    def p(self, prog, msg):
+        return events.parse_message(prog, msg)
+
+    def test_ssh(self):
+        self.assertEqual(self.p('sshd', 'Accepted publickey for root from 10.0.0.2 port 51515 ssh2: ED25519 SHA256:x'),
+                         ('ssh_login', {'user': 'root', 'source': '10.0.0.2', 'method': 'publickey'}))
+        self.assertEqual(self.p('sshd', 'Failed password for admin from 1.2.3.4 port 22 ssh2')[0], 'ssh_fail')
+        self.assertIsNone(self.p('sshd', 'Failed password for invalid user bob from 1.2.3.4 port 22 ssh2'))
+        kind, f = self.p('sshd', 'Invalid user bob from 1.2.3.4 port 22')
+        self.assertEqual((kind, f['user'], f['reason']), ('ssh_fail', 'bob', 'invalid user'))
+        self.assertIsNone(self.p('sshd', 'Connection closed by 1.2.3.4 port 22 [preauth]'))
+
+    def test_webgui(self):
+        kind, f = self.p('audit', "/index.php: Successful login for user 'root' from: 192.168.1.5 "
+                                  "(authenticated via: Local Database)")
+        self.assertEqual((kind, f), ('webgui_login', {'user': 'root', 'source': '192.168.1.5',
+                                                      'method': 'Local Database'}))
+        self.assertEqual(self.p('audit', "/index.php: Successful login for user 'bob' from: 10.1.1.1"),
+                         ('webgui_login', {'user': 'bob', 'source': '10.1.1.1'}))
+        self.assertEqual(self.p('audit', "/index.php: Web GUI authentication error for user 'x' from: 9.9.9.9"),
+                         ('webgui_fail', {'user': 'x', 'source': '9.9.9.9'}))
+        self.assertEqual(self.p('audit', "/index.php: User logged out for user 'root' from: 192.168.1.5")[0],
+                         'webgui_logout')
+
+    def test_console_su_sudo(self):
+        self.assertEqual(self.p('login', 'ROOT LOGIN (root) ON ttyv0')[0], 'console_login')
+        self.assertEqual(self.p('login', 'login on ttyu0 as dean')[1]['user'], 'dean')
+        self.assertEqual(self.p('login', '1 LOGIN FAILURE ON ttyv0, root')[0], 'console_fail')
+        self.assertEqual(self.p('su', 'dean to root on /dev/pts/0')[0], 'su')
+        self.assertEqual(self.p('su', 'BAD SU dean to root on /dev/pts/0')[0], 'su_fail')
+        kind, f = self.p('sudo', '    dean : TTY=pts/0 ; PWD=/home/dean ; USER=root ; COMMAND=/bin/ls')
+        self.assertEqual((kind, f['command']), ('sudo', '/bin/ls'))
+        kind, f = self.p('sudo', 'dean : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/sh')
+        self.assertEqual((kind, f['attempts']), ('sudo_fail', '3'))
+
+
+class Processing(unittest.TestCase):
+    def test_trusted_networks_silence_success_only(self):
+        clock = Clock()
+        p = events.Processor(cfg(events={'trusted_networks': '192.168.1.0/24,10.0.0.5'}), clock)
+        ok = line5424('audit', "/index.php: Successful login for user 'root' from: 192.168.1.9")
+        self.assertEqual(p.handle_line(ok, '/var/log/audit/latest.log'), [])
+        bad = line5424('audit', "/index.php: Web GUI authentication error for user 'root' from: 192.168.1.9")
+        self.assertEqual(len(p.handle_line(bad, '/var/log/audit/latest.log')), 1)
+        other = line5424('audit', "/index.php: Successful login for user 'root' from: 172.16.0.1")
+        self.assertEqual(len(p.handle_line(other, '/var/log/audit/latest.log')), 1)
+
+    def test_toggles(self):
+        p = events.Processor(cfg(events={'ssh_login': '0'}), Clock())
+        self.assertEqual(p.handle_line(line5424('sshd', 'Accepted password for root from 1.1.1.1 port 1 ssh2'),
+                                       '/var/log/audit/latest.log'), [])
+
+    def test_failure_threshold_and_count(self):
+        clock = Clock()
+        p = events.Processor(cfg(general={'cooldown': '60'}, events={'fail_threshold': '3', 'fail_window': '300'}),
+                             clock)
+        line = line5424('sshd', 'Failed password for root from 5.5.5.5 port 22 ssh2')
+        out = []
+        for _ in range(3):
+            out += p.handle_line(line, '/var/log/audit/latest.log')
+            clock.t += 1
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['fields']['attempts'], '3')
+        self.assertIn('3 attempts', out[0]['title'])
+        self.assertEqual(out[0]['severity'], 'warning')
+        # quiet for the cooldown, then reports the window's count again
+        self.assertEqual(p.handle_line(line, '/var/log/audit/latest.log'), [])
+        clock.t += 61
+        again = p.handle_line(line, '/var/log/audit/latest.log')
+        self.assertEqual(again[0]['fields']['attempts'], '5')
+
+    def test_same_line_in_two_logs_counts_once(self):
+        p = events.Processor(cfg(general={'cooldown': '0'}), Clock())
+        line = line5424('sshd', 'Accepted publickey for root from 1.1.1.1 port 1 ssh2')
+        self.assertEqual(len(p.handle_line(line, '/var/log/audit/latest.log')), 1)
+        self.assertEqual(p.handle_line(line, '/var/log/system/latest.log'), [])
+
+    def test_cooldown(self):
+        clock = Clock()
+        p = events.Processor(cfg(general={'cooldown': '60'}), clock)
+        line = line5424('audit', "/index.php: Successful login for user 'root' from: 8.8.8.8")
+        self.assertEqual(len(p.handle_line(line, 'a')), 1)
+        clock.t += 30
+        self.assertEqual(p.handle_line(line, 'a'), [])
+        clock.t += 31
+        self.assertEqual(len(p.handle_line(line, 'a')), 1)
+
+    def test_custom_rule(self):
+        rule = {'uuid': 'u1', 'enabled': '1', 'description': 'Link down', 'logfile': '/var/log/system/latest.log',
+                'pattern': r'link state changed to DOWN', 'severity': 'critical'}
+        bad = dict(rule, uuid='u2', description='Broken', pattern='(')
+        p = events.Processor(cfg(rules=[rule, bad]), Clock())
+        self.assertIn('Broken', p.rule_errors)
+        line = line5424('kernel', 'igb0: link state changed to DOWN')
+        self.assertEqual(p.handle_line(line, '/var/log/other.log', builtin=False), [])
+        out = p.handle_line(line, '/var/log/system/latest.log')
+        self.assertEqual((out[0]['kind'], out[0]['severity'], out[0]['title']), ('rule', 'critical', 'Link down'))
+        self.assertEqual(p.rule_logs(), ['/var/log/system/latest.log'])
+
+    def test_ipv4_mapped(self):
+        nets = events.parse_networks('10.0.0.0/8, bogus')
+        self.assertTrue(events.in_networks('::ffff:10.1.2.3', nets))
+        self.assertFalse(events.in_networks('not-an-ip', nets))
+
+
+class Watchers(unittest.TestCase):
+    def test_gateways(self):
+        data = [{'dpinger': {'WAN_GW': {'status': 'none', 'monitor': '8.8.8.8'}, 'LTE': {'status': 'none'}}}]
+        w = events.GatewayWatcher(reader=lambda: events.extract_gateways(data[0]))
+        self.assertEqual(w.poll(), [])
+        data[0] = {'dpinger': {'WAN_GW': {'status': 'down', 'monitor': '8.8.8.8', 'loss': '100 %'},
+                               'LTE': {'status': 'none'}}}
+        ev = w.poll()
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]['title'], ev[0]['severity']), ('Gateway WAN_GW is down', 'critical'))
+        data[0] = {'dpinger': {'WAN_GW': {'status': 'none'}, 'LTE': {'status': 'none'}}}
+        self.assertEqual(w.poll()[0]['title'], 'Gateway WAN_GW is up')
+
+    def test_gateway_reader_error(self):
+        w = events.GatewayWatcher(reader=mock.Mock(side_effect=OSError('missing')))
+        self.assertEqual(w.poll(), [])
+        self.assertEqual(w.error, 'missing')
+
+    def test_config_watcher(self):
+        path = os.path.join(TMP, 'config.xml')
+        with open(path, 'w') as fh:
+            fh.write('<opnsense><revision><username>root@10.0.0.2</username><time>1</time>'
+                     '<description>/api/firewall/filter/apply made changes</description></revision></opnsense>')
+        w = events.ConfigWatcher(path)
+        self.assertEqual(w.poll(), (False, None))
+        st = os.stat(path)
+        os.utime(path, (st.st_atime, st.st_mtime + 5))
+        changed, ev = w.poll()
+        self.assertTrue(changed)
+        self.assertEqual(ev['title'], 'Configuration changed by root@10.0.0.2')
+        self.assertIn('filter/apply', ev['message'])
+
+    def test_boot_event(self):
+        self.assertIsNotNone(events.boot_event(1000, None, now=1100))
+        self.assertIsNone(events.boot_event(1000, 1000, now=1100))     # already announced
+        self.assertIsNone(events.boot_event(1000, None, now=100000))   # monitor restarted long after boot
+
+
+class Tailing(unittest.TestCase):
+    def write(self, path, text, mode='a'):
+        with open(path, mode) as fh:
+            fh.write(text)
+
+    def test_follow(self):
+        path = os.path.join(TMP, 'follow.log')
+        self.write(path, 'old line\n', 'w')
+        t = events.Tail(path)
+        self.assertEqual(t.read_lines(), [])           # starts at the end
+        self.write(path, 'one\ntw')
+        self.assertEqual(t.read_lines(), ['one'])
+        self.write(path, 'o\n')
+        self.assertEqual(t.read_lines(), ['two'])
+        t.close()
+
+    def test_truncate(self):
+        path = os.path.join(TMP, 'trunc.log')
+        self.write(path, 'a long first line\n', 'w')
+        t = events.Tail(path)
+        self.write(path, 'new\n', 'w')
+        self.assertEqual(t.read_lines(), ['new'])
+        t.close()
+
+    @unittest.skipIf(os.name == 'nt', 'Windows cannot rename an open file')
+    def test_rotate(self):
+        path = os.path.join(TMP, 'rotate.log')
+        self.write(path, 'x\n', 'w')
+        t = events.Tail(path)
+        self.write(path, 'last of old\n')
+        os.replace(path, path + '.0')
+        self.write(path, 'fresh\n', 'w')
+        self.assertEqual(t.read_lines(), ['last of old', 'fresh'])
+        t.close()
+
+    def test_missing_file_appears(self):
+        path = os.path.join(TMP, 'later.log')
+        t = events.Tail(path)
+        self.assertIsNotNone(t.error)
+        self.write(path, 'hello\n', 'w')
+        self.assertEqual(t.read_lines(), ['hello'])
+        t.close()
+
+
+class Config(unittest.TestCase):
+    def test_load(self):
+        path = os.path.join(TMP, 'cfg.xml')
+        with open(path, 'w') as fh:
+            fh.write('<opnsense><OPNsense><notifications><general><enabled>1</enabled><cooldown/></general>'
+                     '<email><server>smtp.example.com</server><password>p&amp;ss</password></email>'
+                     '<rules><rule uuid="abc"><description>x</description><pattern>y</pattern></rule></rules>'
+                     '</notifications></OPNsense></opnsense>')
+        c = common.load_config(path)
+        self.assertEqual(c['general']['enabled'], '1')
+        self.assertEqual(c['general']['cooldown'], '60')     # empty keeps the default
+        self.assertEqual(c['email']['password'], 'p&ss')
+        self.assertEqual(c['rules'][0]['uuid'], 'abc')
+        self.assertEqual(common.load_config(os.path.join(TMP, 'nope.xml'))['general']['enabled'], '0')
+
+
+class Channels(unittest.TestCase):
+    def event(self, severity='warning'):
+        return common.make_event('ssh_fail', 'Failed SSH login for <root>', 'msg & more', severity,
+                                 {'user': '<root>', 'source': '1.2.3.4'}, now=1_700_000_000)
+
+    def test_html_is_escaped(self):
+        out = channels.render_html(self.event(), 'fw<1>')
+        self.assertIn('&lt;root&gt;', out)
+        self.assertNotIn('<root>', out)
+        self.assertIn('fw&lt;1&gt;', out)
+
+    def test_email_message(self):
+        c = dict(common.SECTIONS['email'], recipients='a@x.com, b@y.com', username='me@x.com')
+        msg, sender, rcpt = channels.build_email(c, self.event(), 'fw')
+        self.assertEqual(sender, 'me@x.com')
+        self.assertEqual(rcpt, ['a@x.com', 'b@y.com'])
+        self.assertTrue(msg['Subject'].startswith('[OPNsense] Failed SSH login'))
+        self.assertEqual([p.get_content_type() for p in msg.iter_parts()], ['text/plain', 'text/html'])
+
+    def test_email_needs_recipient(self):
+        with self.assertRaises(channels.ChannelError):
+            channels.build_email(dict(common.SECTIONS['email']), self.event(), 'fw')
+
+    def test_webhook_formats(self):
+        for fmt in ('json', 'slack', 'discord', 'gotify', 'teams'):
+            json.dumps(channels.webhook_payload(fmt, self.event(), 'fw'))
+        self.assertEqual(channels.webhook_payload('json', self.event(), 'fw')['event'], 'ssh_fail')
+
+    def test_dispatch_filters(self):
+        sent = []
+        fake = (('email', lambda c, e, h: sent.append('email')),
+                ('telegram', lambda c, e, h: (_ for _ in ()).throw(channels.ChannelError('nope'))),
+                ('ntfy', lambda c, e, h: sent.append('ntfy')),
+                ('webhook', lambda c, e, h: sent.append('webhook')))
+        c = cfg(email={'enabled': '1'}, telegram={'enabled': '1'}, ntfy={'enabled': '1', 'min_severity': 'critical'})
+        with mock.patch.object(channels, 'CHANNELS', fake):
+            res = channels.dispatch(c, self.event('warning'))
+        self.assertEqual(res, {'email': 'ok', 'telegram': 'error: nope'})
+        self.assertEqual(sent, ['email'])
+
+    def test_telegram_hides_token(self):
+        c = {'bot_token': '123:SECRET', 'chat_id': '1'}
+        with mock.patch.object(channels, 'http_post',
+                               side_effect=channels.ChannelError('cannot reach https://api.telegram.org/bot123:SECRET')):
+            with self.assertRaises(channels.ChannelError) as ctx:
+                channels.send_telegram(c, self.event(), 'fw')
+        self.assertNotIn('SECRET', str(ctx.exception))
+
+
+class History(unittest.TestCase):
+    def test_append_read_trim_clear(self):
+        common.clear_history()
+        ev = common.make_event('test', 'T')
+        with mock.patch.object(common, 'HISTORY_MAX', 5), mock.patch.object(common, 'HISTORY_KEEP', 3):
+            for i in range(7):
+                common.append_history(dict(ev, title='T%d' % i), {'email': 'ok'})
+            common.trim_history()
+        h = common.read_history(10)
+        self.assertEqual([x['title'] for x in h], ['T6', 'T5', 'T4'])
+        common.clear_history()
+        self.assertEqual(common.read_history(), [])
+
+    def test_ctl_test_without_channels(self):
+        out = []
+        with mock.patch('sys.stdout') as stdout, mock.patch.object(common, 'load_config', return_value=cfg()):
+            stdout.write.side_effect = out.append
+            notifyctl.main(['test', 'all'])
+        result = json.loads(''.join(out))
+        self.assertFalse(result['ok'])
+        self.assertIn('no channel', result['error'])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

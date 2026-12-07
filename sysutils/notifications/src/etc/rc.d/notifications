@@ -1,0 +1,31 @@
+#!/bin/sh
+#
+# PROVIDE: notifications
+# REQUIRE: LOGIN syslog_ng
+# KEYWORD: shutdown
+#
+# os-notifications log/event monitor. Enable with notifications_enable="YES"
+# (written to /etc/rc.conf.d/notifications by the configd template).
+
+. /etc/rc.subr
+
+name=notifications
+rcvar=notifications_enable
+
+load_rc_config $name
+
+: ${notifications_enable:="NO"}
+
+pidfile="/var/run/${name}.pid"
+procname="/usr/sbin/daemon"
+command="/usr/sbin/daemon"
+# -P: pid of the supervisor, -r -R 10: restart the monitor 10 s after it exits unexpectedly
+command_args="-f -P ${pidfile} -r -R 10 /usr/local/opnsense/scripts/notifications/notifyd.py"
+start_precmd="${name}_prestart"
+
+notifications_prestart()
+{
+	mkdir -p /var/db/notifications
+}
+
+run_rc_command "$1"

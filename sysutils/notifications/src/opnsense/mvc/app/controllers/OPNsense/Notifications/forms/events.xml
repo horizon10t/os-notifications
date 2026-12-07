@@ -1,0 +1,91 @@
+<form>
+    <field>
+        <type>header</type>
+        <label>Web GUI</label>
+    </field>
+    <field>
+        <id>notifications.events.webgui_login</id>
+        <label>Successful login</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.events.webgui_fail</id>
+        <label>Failed login</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.events.webgui_logout</id>
+        <label>Logout</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <type>header</type>
+        <label>Shell access</label>
+    </field>
+    <field>
+        <id>notifications.events.ssh_login</id>
+        <label>SSH login</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.events.ssh_fail</id>
+        <label>SSH failed login / invalid user</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.events.console_login</id>
+        <label>Console login</label>
+        <type>checkbox</type>
+        <help>Logins on the local or serial console, including failed attempts.</help>
+    </field>
+    <field>
+        <id>notifications.events.privilege</id>
+        <label>su / sudo</label>
+        <type>checkbox</type>
+        <help>Someone switched user with su or ran a command with sudo (and failed attempts).</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>System</label>
+    </field>
+    <field>
+        <id>notifications.events.config_change</id>
+        <label>Configuration changed</label>
+        <type>checkbox</type>
+        <help>Sent whenever config.xml is saved, with the user and the change description.</help>
+    </field>
+    <field>
+        <id>notifications.events.gateway</id>
+        <label>Gateway status</label>
+        <type>checkbox</type>
+        <help>A gateway goes down, has packet loss or high latency, or recovers.</help>
+    </field>
+    <field>
+        <id>notifications.events.boot</id>
+        <label>Firewall started</label>
+        <type>checkbox</type>
+        <help>Sent once after the firewall boots.</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>Filtering</label>
+    </field>
+    <field>
+        <id>notifications.events.trusted_networks</id>
+        <label>Trusted networks</label>
+        <type>text</type>
+        <help>Successful logins from these addresses or networks are not reported. Separate them with commas, for example 192.168.1.0/24, 10.0.0.5. Failed logins are always reported.</help>
+    </field>
+    <field>
+        <id>notifications.events.fail_threshold</id>
+        <label>Failed attempts before alert</label>
+        <type>text</type>
+        <help>Send a failed login alert once this many failures came from the same source within the window below. 1 alerts on the first failure.</help>
+    </field>
+    <field>
+        <id>notifications.events.fail_window</id>
+        <label>Failure window (seconds)</label>
+        <type>text</type>
+        <help>Time window for counting failed attempts.</help>
+    </field>
+</form>

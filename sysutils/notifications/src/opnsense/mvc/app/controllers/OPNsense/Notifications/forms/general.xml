@@ -1,0 +1,33 @@
+<form>
+    <field>
+        <id>notifications.general.enabled</id>
+        <label>Enable</label>
+        <type>checkbox</type>
+        <help>Start the monitor. It watches the system logs and sends a notification through every enabled channel.</help>
+    </field>
+    <field>
+        <id>notifications.general.hostname</id>
+        <label>Firewall name</label>
+        <type>text</type>
+        <help>Name shown in notifications. Leave empty to use the host name of this firewall.</help>
+    </field>
+    <field>
+        <id>notifications.general.cooldown</id>
+        <label>Repeat suppression (seconds)</label>
+        <type>text</type>
+        <help>The same event (same type, user and source) is sent at most once in this period. 0 sends every event.</help>
+    </field>
+    <field>
+        <id>notifications.general.extra_logs</id>
+        <label>Extra log files</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <help>Additional log files to scan for login, SSH, su and sudo messages, separated by commas. The audit and system logs are always watched.</help>
+    </field>
+    <field>
+        <id>notifications.general.update_check</id>
+        <label>Check for plugin updates</label>
+        <type>checkbox</type>
+        <help>Look for a newer os-notifications version on GitHub when this page opens. Off by default: nothing contacts GitHub unless you click &quot;Check for updates&quot;.</help>
+    </field>
+</form>

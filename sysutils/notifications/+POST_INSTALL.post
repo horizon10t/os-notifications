@@ -1,0 +1,5 @@
+# clear UI caches, render the rc.conf.d switch and (re)start the monitor if it is enabled
+rm -f /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /var/lib/php/tmp/opnsense_menu_cache.xml /var/lib/php/tmp/opnsense_acl_cache.json
+mkdir -p /var/db/notifications
+if [ -f /usr/local/sbin/configctl ]; then /usr/local/sbin/configctl template reload OPNsense/Notifications > /dev/null 2>&1 || true; fi
+if [ -x /usr/local/etc/rc.d/notifications ]; then /usr/local/etc/rc.d/notifications restart > /dev/null 2>&1 || true; fi

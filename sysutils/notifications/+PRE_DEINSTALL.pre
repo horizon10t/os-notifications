@@ -1,0 +1,2 @@
+# stop the monitor before its files go away
+if [ -x /usr/local/etc/rc.d/notifications ]; then /usr/local/etc/rc.d/notifications onestop > /dev/null 2>&1 || true; fi

@@ -1,0 +1,4 @@
+# remove runtime data and UI caches (settings stay in config.xml)
+rm -f /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /var/lib/php/tmp/opnsense_menu_cache.xml /var/lib/php/tmp/opnsense_acl_cache.json
+rm -f /etc/rc.conf.d/notifications /var/run/notifications.pid
+rm -rf /var/db/notifications

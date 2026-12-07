@@ -1,0 +1,31 @@
+<form>
+    <field>
+        <id>notifications.ntfy.enabled</id>
+        <label>Enable ntfy</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>notifications.ntfy.server</id>
+        <label>Server</label>
+        <type>text</type>
+        <help>https://ntfy.sh or your own ntfy server.</help>
+    </field>
+    <field>
+        <id>notifications.ntfy.topic</id>
+        <label>Topic</label>
+        <type>text</type>
+        <help>Subscribe to this topic in the ntfy app. On ntfy.sh anyone who knows the topic can read it, so pick something hard to guess.</help>
+    </field>
+    <field>
+        <id>notifications.ntfy.token</id>
+        <label>Access token</label>
+        <type>password</type>
+        <help>Only needed for protected topics.</help>
+    </field>
+    <field>
+        <id>notifications.ntfy.min_severity</id>
+        <label>Send</label>
+        <type>dropdown</type>
+        <help>Only send events at or above this level. Failed logins and gateway warnings are &quot;warning&quot;, gateways going down is &quot;critical&quot;, the rest is &quot;info&quot;.</help>
+    </field>
+</form>

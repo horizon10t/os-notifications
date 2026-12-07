@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <Notifications VisibleName="Notifications" cssClass="fa fa-bell fa-fw" url="/ui/notifications"/>
+    </Services>
+</menu>

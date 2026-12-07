@@ -1,0 +1,10 @@
+<acl>
+    <page-services-notifications>
+        <name>Services: Notifications</name>
+        <patterns>
+            <pattern>ui/notifications</pattern>
+            <pattern>ui/notifications/*</pattern>
+            <pattern>api/notifications/*</pattern>
+        </patterns>
+    </page-services-notifications>
+</acl>
