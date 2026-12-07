@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -21,6 +22,8 @@ import channels  # noqa: E402
 import common  # noqa: E402
 import events  # noqa: E402
 import notifyctl  # noqa: E402
+import notifyd  # noqa: E402
+import retry  # noqa: E402
 
 
 def cfg(**sections):
@@ -198,6 +201,63 @@ class Watchers(unittest.TestCase):
         self.assertEqual(ev['title'], 'Configuration changed by root@10.0.0.2')
         self.assertIn('filter/apply', ev['message'])
 
+    def test_ssh_settings(self):
+        path = os.path.join(TMP, 'ssh.xml')
+        nopid = os.path.join(TMP, 'no-sshd.pid')
+        with open(path, 'w') as fh:
+            fh.write('<opnsense><system><ssh><enabled>enabled</enabled><port>2222</port>'
+                     '<permitrootlogin>1</permitrootlogin><interfaces>lan,opt1</interfaces></ssh></system></opnsense>')
+        info = events.ssh_settings(path, nopid)
+        self.assertEqual((info['port'], info['root_login'], info['password_login'], info['listen']),
+                         ('2222', 'allowed', 'not allowed', 'lan,opt1'))
+        with open(path, 'w') as fh:
+            fh.write('<opnsense><system><ssh><port>22</port></ssh></system></opnsense>')
+        self.assertIsNone(events.ssh_settings(path, nopid))
+        # not enabled in config, but sshd is running (started by hand): still counts
+        pid = os.path.join(TMP, 'sshd.pid')
+        with open(pid, 'w') as fh:
+            fh.write(str(os.getpid()))
+        self.assertEqual(events.ssh_settings(path, pid)['running'], 'yes')
+
+    def test_ssh_reminder(self):
+        info = {'port': '22', 'root_login': 'allowed', 'password_login': 'allowed', 'listen': 'all interfaces'}
+        r = events.SshReminder()
+        t0 = 1_000_000
+        self.assertEqual(r.poll(info, 3600, t0), (None, True))            # SSH seen on: start the clock
+        self.assertEqual(r.poll(info, 3600, t0 + 3599), (None, False))
+        ev, _ = r.poll(info, 3600, t0 + 3600)
+        self.assertEqual((ev['kind'], ev['severity'], ev['title']),
+                         ('ssh_reminder', 'warning', 'Reminder: SSH is still enabled (1 h)'))
+        self.assertIsNone(r.poll(info, 3600, t0 + 5000)[0])
+        ev, _ = r.poll(info, 3600, t0 + 7300)
+        self.assertEqual((ev['fields']['reminder'], ev['fields']['enabled_for']), ('2', '2 h 1 min'))
+        self.assertNotEqual(ev['key'], 'ssh_reminder:1')                   # distinct keys, cooldown cannot eat them
+        ev, changed = r.poll(None, 3600, t0 + 8000)
+        self.assertEqual((ev['kind'], ev['title'], changed), ('ssh_disabled', 'SSH is now disabled', True))
+        self.assertEqual(r.state(), {'ssh_since': None, 'ssh_reminders': 0})
+        # turned off again before the first reminder: no "disabled" message
+        r.poll(info, 3600, t0 + 9000)
+        self.assertEqual(r.poll(None, 3600, t0 + 9100), (None, True))
+
+    def test_ssh_reminder_survives_restart(self):
+        info = {'port': '22', 'root_login': 'x', 'password_login': 'x', 'listen': 'x'}
+        r = events.SshReminder(since=1000, sent=1)
+        self.assertIsNone(r.poll(info, 600, 1000 + 1199)[0])
+        self.assertEqual(r.poll(info, 600, 1000 + 1200)[0]['fields']['reminder'], '2')
+
+    def test_ssh_reminder_toggle_and_cooldown(self):
+        p = events.Processor(cfg(events={'ssh_reminder': '0'}), Clock())
+        ev = common.make_event('ssh_reminder', 't', key='ssh_reminder:1', now=1)
+        self.assertIsNone(p.system_event(ev))
+        p = events.Processor(cfg(events={'ssh_reminder': '1'}), Clock())
+        self.assertIsNotNone(p.system_event(ev))
+        self.assertIsNotNone(p.system_event(dict(ev, key='ssh_reminder:2', time=2)))
+
+    def test_format_duration(self):
+        self.assertEqual(events.format_duration(59), '0 min')
+        self.assertEqual(events.format_duration(3 * 86400 + 4 * 3600 + 120), '3 days 4 h 2 min')
+        self.assertEqual(events.format_duration(86400), '1 day')
+
     def test_boot_event(self):
         self.assertIsNotNone(events.boot_event(1000, None, now=1100))
         self.assertIsNone(events.boot_event(1000, 1000, now=1100))     # already announced
@@ -334,6 +394,198 @@ class History(unittest.TestCase):
         result = json.loads(''.join(out))
         self.assertFalse(result['ok'])
         self.assertIn('no channel', result['error'])
+
+    def test_update_history(self):
+        common.clear_history()
+        ev = common.make_event('gateway', 'down')
+        common.append_history(ev, {'email': 'retrying: no route'})
+        common.append_history(common.make_event('test', 'other'), {'email': 'ok'})
+        self.assertTrue(common.update_history(ev['id'], {'email': 'ok (sent 5 min late)'}))
+        self.assertFalse(common.update_history('nope', {'email': 'ok'}))
+        h = {x['title']: x['results'] for x in common.read_history()}
+        self.assertEqual(h, {'down': {'email': 'ok (sent 5 min late)'}, 'other': {'email': 'ok'}})
+
+
+class ErrorKinds(unittest.TestCase):
+    """Which delivery failures are worth retrying."""
+
+    def http_error(self, code):
+        import io
+        import urllib.error
+        return urllib.error.HTTPError('https://x', code, 'msg', {}, io.BytesIO(b'body'))
+
+    def test_http(self):
+        import urllib.error
+        cases = [(self.http_error(503), True), (self.http_error(429), True), (self.http_error(401), False),
+                 (urllib.error.URLError(OSError('Network is unreachable')), True), (TimeoutError('timed out'), True)]
+        for exc, want in cases:
+            with mock.patch('urllib.request.urlopen', side_effect=exc):
+                with self.assertRaises(channels.ChannelError) as ctx:
+                    channels.http_post('https://example.invalid/hook', {})
+            self.assertEqual(ctx.exception.retry, want, exc)
+
+    def test_smtp(self):
+        import smtplib
+        c = dict(common.SECTIONS['email'], server='mail.example', recipients='a@b.c', username='u')
+        ev = common.make_event('test', 'T')
+        cases = [(OSError(51, 'Network is unreachable'), True), (smtplib.SMTPServerDisconnected('gone'), True),
+                 (smtplib.SMTPAuthenticationError(535, b'bad'), False),
+                 (smtplib.SMTPDataError(451, b'try later'), True), (smtplib.SMTPDataError(554, b'spam'), False)]
+        for exc, want in cases:
+            with mock.patch('smtplib.SMTP', side_effect=exc):
+                with self.assertRaises(channels.ChannelError) as ctx:
+                    channels.send_email(c, ev, 'fw')
+            self.assertEqual(ctx.exception.retry, want, exc)
+
+    def test_deliver_reports_retryable(self):
+        fake = (('email', mock.Mock(side_effect=channels.ChannelError('down', retry=True))),
+                ('telegram', mock.Mock(side_effect=channels.ChannelError('bad token'))),
+                ('ntfy', mock.Mock()), ('webhook', mock.Mock()))
+        c = cfg(email={'enabled': '1'}, telegram={'enabled': '1'}, ntfy={'enabled': '1'})
+        with mock.patch.object(channels, 'CHANNELS', fake):
+            results, retryable = channels.deliver(c, common.make_event('x', 'X'))
+            self.assertEqual(retryable, ['email'])
+            self.assertEqual(results['ntfy'], 'ok')
+            results, _ = channels.deliver(c, common.make_event('x', 'X'), names=['ntfy'])
+            self.assertEqual(list(results), ['ntfy'])
+
+
+class Retrying(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(TMP, 'pending-%s.json' % self._testMethodName)
+
+    def test_queue_backoff_persist_expire(self):
+        q = retry.RetryQueue(self.path)
+        ev = common.make_event('gateway', 'down', now=1000)
+        q.add(ev, ['email', 'ntfy'], {'email': 'error: x', 'ntfy': 'error: y'}, 1000)
+        self.assertEqual(q.due(1059), [])
+        item = q.due(1060)[0]
+        q.done(item, ['ntfy'], {'ntfy': 'error: z'}, 1060)           # email went out, ntfy still failing
+        q2 = retry.RetryQueue(self.path)                               # survives a restart
+        self.assertEqual(q2.items[0]['channels'], ['ntfy'])
+        self.assertEqual(q2.items[0]['next'], 1060 + 120)
+        q2.retry_soon(1100)
+        self.assertEqual(len(q2.due(1100)), 1)
+        self.assertEqual(len(q2.expire(1000 + 86401, 86400)), 1)
+        self.assertEqual(len(retry.RetryQueue(self.path)), 0)
+
+    def test_backoff_caps(self):
+        self.assertEqual([retry.backoff(n) for n in (1, 2, 6, 7, 50)], [60, 120, 1800, 1800, 1800])
+
+    def test_queue_limit(self):
+        q = retry.RetryQueue(self.path, max_items=2)
+        for i in range(3):
+            dropped = q.add(common.make_event('t', 'T%d' % i), ['email'], {}, i)
+        self.assertEqual([d['event']['title'] for d in dropped], ['T0'])
+
+    def monitor(self, **general):
+        with mock.patch.object(common, 'load_config', return_value=cfg(general=dict({'cooldown': '0'}, **general),
+                                                                     email={'enabled': '1'})), \
+                mock.patch.object(common, 'PENDING_FILE', self.path), \
+                mock.patch.object(events, 'DEFAULT_LOGS', ()):
+            m = notifyd.Monitor()
+        m.cfg = cfg(general=dict({'cooldown': '0'}, **general), email={'enabled': '1'})
+        return m
+
+    def test_monitor_retries_until_sent(self):
+        common.clear_history()
+        m = self.monitor()
+        sent = []
+
+        def flaky(c, event, host):
+            if len(sent) < 1:
+                sent.append(None)
+                raise channels.ChannelError('Network is unreachable', retry=True)
+            sent.append(event)
+
+        ev = common.make_event('gateway', 'Gateway WAN is down', severity='critical', now=time.time())
+        with mock.patch.object(channels, 'CHANNELS', (('email', flaky),)):
+            m.send(ev)
+            self.assertEqual(common.read_history()[0]['results']['email'], 'retrying: Network is unreachable')
+            self.assertEqual(len(m.pending), 1)
+            m.process_retries(time.time())                      # not due yet
+            self.assertEqual(len(sent), 1)
+            m.emit(common.make_event('gateway', 'up', fields={'status': 'none'}))   # gateway back: retry now
+            m.process_retries(time.time())
+        self.assertEqual(len(m.pending), 0)
+        self.assertIn('late (attempt 2)', sent[1]['fields']['delivery'])
+        self.assertTrue(common.read_history()[-1]['results']['email'].startswith('ok (sent'))
+
+    def test_permanent_errors_and_disabled_retry(self):
+        common.clear_history()
+        m = self.monitor()
+        with mock.patch.object(channels, 'CHANNELS',
+                               (('email', mock.Mock(side_effect=channels.ChannelError('bad password'))),)):
+            m.send(common.make_event('t', 'T'))
+        self.assertEqual(len(m.pending), 0)
+        m = self.monitor(retry_hours='0')
+        with mock.patch.object(channels, 'CHANNELS',
+                               (('email', mock.Mock(side_effect=channels.ChannelError('down', retry=True))),)):
+            m.send(common.make_event('t', 'T'))
+        self.assertEqual(len(m.pending), 0)
+        self.assertEqual(common.read_history()[0]['results']['email'], 'error: down')
+
+    def test_gives_up(self):
+        common.clear_history()
+        m = self.monitor(retry_hours='1')
+        ev = common.make_event('t', 'old', now=time.time() - 7200)
+        with mock.patch.object(channels, 'CHANNELS',
+                               (('email', mock.Mock(side_effect=channels.ChannelError('down', retry=True))),)):
+            m.send(ev)
+            m.process_retries(time.time())
+        self.assertEqual(len(m.pending), 0)
+        self.assertIn('gave up after 1 attempts (down)', common.read_history()[0]['results']['email'])
+
+
+FIRMWARE_JSON = {
+    'connection': 'ok', 'repository': 'ok', 'download_size': '83.0MiB', 'needs_reboot': '0',
+    'upgrade_packages': [
+        {'name': 'dnsmasq', 'current_version': '2.93,1', 'new_version': '2.93_2,1', 'repository': 'OPNsense'},
+        {'name': 'opnsense', 'current_version': '26.7.10p1', 'new_version': '26.7.10p2', 'repository': 'OPNsense'},
+    ],
+    'new_packages': [], 'reinstall_packages': [], 'upgrade_major_version': '',
+}
+
+
+class Firmware(unittest.TestCase):
+    def test_parse_and_event(self):
+        s = events.parse_firmware(FIRMWARE_JSON)
+        ev = events.firmware_event(s, 1)
+        self.assertEqual(ev['title'], '2 updates available (OPNsense 26.7.10p2)')
+        self.assertEqual((ev['fields']['download'], ev['fields']['reboot']), ('83.0MiB', 'no'))
+        self.assertIn('dnsmasq 2.93,1 -> 2.93_2,1', ev['fields']['packages'])
+        self.assertIn('<br>', channels.render_html(ev, 'fw'))          # package list keeps its lines in email
+        self.assertIn('error', events.parse_firmware(dict(FIRMWARE_JSON, connection='error')))
+        reboot = events.parse_firmware(dict(FIRMWARE_JSON, needs_reboot='1'))
+        self.assertIn('reboot', events.firmware_event(reboot)['message'])
+
+    def test_watcher_notifies_once_per_set(self):
+        w = events.FirmwareWatcher()
+        s = events.parse_firmware(FIRMWARE_JSON)
+        self.assertIsNotNone(w.result(s, 100))
+        self.assertIsNone(w.result(s, 200))                       # same updates next day: quiet
+        self.assertIsNone(w.result({'error': 'no connection'}, 300))
+        self.assertEqual(w.last_error, 'no connection')
+        self.assertIsNone(w.result(events.parse_firmware(dict(FIRMWARE_JSON, upgrade_packages=[])), 400))
+        self.assertIsNotNone(w.result(s, 500))                    # installed, then new ones: announced again
+        self.assertEqual(w.next_check(started=0), 500 + 86400)
+        self.assertEqual(events.FirmwareWatcher().next_check(started=1000), 1900)
+
+    def test_run_check_waits_for_result(self):
+        path = os.path.join(TMP, 'pkg_upgrade.json')
+        if os.path.exists(path):
+            os.remove(path)
+
+        def runner(*a, **k):
+            with open(path, 'w') as fh:
+                json.dump(FIRMWARE_JSON, fh)
+
+        s = events.run_firmware_check(status_file=path, runner=runner, sleep=lambda _: None)
+        self.assertEqual(len(s['packages']), 2)
+        clock = iter(range(0, 10000, 100))
+        s = events.run_firmware_check(status_file=path, runner=lambda *a, **k: None, sleep=lambda _: None,
+                                      clock=lambda: next(clock), timeout=900)
+        self.assertIn('did not finish', s['error'])
 
 
 if __name__ == '__main__':

@@ -131,6 +131,7 @@ TOGGLES = {
     'console_login': 'console_login', 'console_fail': 'console_login',
     'su': 'privilege', 'su_fail': 'privilege', 'sudo': 'privilege', 'sudo_fail': 'privilege',
     'config_change': 'config_change', 'gateway': 'gateway', 'boot': 'boot',
+    'ssh_reminder': 'ssh_reminder', 'ssh_disabled': 'ssh_reminder', 'firmware': 'firmware',
 }
 FAILURES = ('webgui_fail', 'ssh_fail', 'console_fail', 'su_fail', 'sudo_fail')
 # successful logins that "trusted networks" can silence
@@ -522,6 +523,247 @@ def read_gateways():
     out = subprocess.run(['/usr/local/sbin/pluginctl', '-r', 'return_gateways_status'], capture_output=True,
                          timeout=30, check=False).stdout
     return extract_gateways(json.loads(out.decode('utf-8', 'replace') or '{}'))
+
+
+# --------------------------------------------------------------------------
+# "SSH is still enabled" reminder
+# --------------------------------------------------------------------------
+
+SSHD_PID = '/var/run/sshd.pid'
+
+
+def _pid_alive(pid_file):
+    try:
+        with open(pid_file) as fh:
+            os.kill(int(fh.read().split()[0]), 0)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def ssh_settings(config_path, pid_file=SSHD_PID):
+    """SSH server settings when it is enabled (in config.xml or running), otherwise None."""
+    ssh = None
+    try:
+        ssh = ET.parse(config_path).getroot().find('./system/ssh')
+    except (OSError, ET.ParseError):
+        pass
+
+    def val(tag):
+        node = ssh.find(tag) if ssh is not None else None
+        return (node.text or '').strip() if node is not None else ''
+
+    enabled = val('enabled').lower() in ('enabled', '1', 'yes', 'on')
+    running = _pid_alive(pid_file)
+    if not enabled and not running:
+        return None
+    return {
+        'port': val('port') or '22',
+        'root_login': 'allowed' if val('permitrootlogin') == '1' else 'not allowed',
+        'password_login': 'allowed' if val('passwordauth') == '1' else 'not allowed',
+        'listen': val('interfaces') or 'all interfaces',
+        'running': 'yes' if running else 'no',
+    }
+
+
+def format_duration(seconds):
+    minutes = int(seconds // 60)
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if days:
+        parts.append('%d day%s' % (days, '' if days == 1 else 's'))
+    if hours:
+        parts.append('%d h' % hours)
+    if minutes or not parts:
+        parts.append('%d min' % minutes)
+    return ' '.join(parts)
+
+
+class SshReminder:
+    """Reminds every `interval` seconds while SSH stays enabled.
+
+    The first reminder comes one interval after SSH was first seen enabled. `since` and `sent` are kept
+    in the state file by the monitor, so a restart of the monitor does not reset the clock.
+    """
+
+    def __init__(self, since=None, sent=0):
+        self.since = since
+        self.sent = sent or 0
+
+    def state(self):
+        return {'ssh_since': self.since, 'ssh_reminders': self.sent}
+
+    def reset(self):
+        changed = self.since is not None
+        self.since, self.sent = None, 0
+        return changed
+
+    def poll(self, info, interval, now):
+        """Returns (event-or-None, state_changed)."""
+        if info is None:
+            if self.since is None:
+                return None, False
+            was_on, reminded = now - self.since, self.sent
+            self.reset()
+            if not reminded:
+                return None, True
+            ev = make_event('ssh_disabled', 'SSH is now disabled',
+                            'The SSH server was turned off after being enabled for %s.' % format_duration(was_on),
+                            'info', {'enabled_for': format_duration(was_on)}, 'ssh_disabled:%d' % int(now), now)
+            return ev, True
+        if self.since is None:
+            self.since, self.sent = now, 0
+            return None, True
+        interval = max(60, interval)
+        if now < self.since + interval * (self.sent + 1):
+            return None, False
+        self.sent = int((now - self.since) // interval)
+        on_for = format_duration(now - self.since)
+        fields = {
+            'enabled_for': on_for,
+            'enabled_since': time.strftime('%Y-%m-%d %H:%M', time.localtime(self.since)),
+            'port': info['port'], 'root_login': info['root_login'], 'password_login': info['password_login'],
+            'listen': info['listen'], 'reminder': str(self.sent),
+        }
+        ev = make_event('ssh_reminder', 'Reminder: SSH is still enabled (%s)' % on_for,
+                        'The SSH server has been enabled for %s. If you no longer need it, turn it off under '
+                        'System > Settings > Administration.' % on_for,
+                        'warning', fields, 'ssh_reminder:%d' % self.sent, now)
+        return ev, True
+
+
+# --------------------------------------------------------------------------
+# firmware updates
+# --------------------------------------------------------------------------
+
+# where OPNsense's own update check (configctl firmware check) leaves its result
+FIRMWARE_STATUS = os.environ.get('NOTIFY_FIRMWARE_STATUS', '/tmp/pkg_upgrade.json')
+CORE_PACKAGES = ('opnsense', 'opnsense-devel', 'opnsense-business')
+
+
+def parse_firmware(data):
+    """Summary of the update check result: packages, major upgrade, reboot, size, or an error."""
+    if not isinstance(data, dict):
+        return {'error': 'the update check returned nothing'}
+    for key in ('connection', 'repository'):
+        value = data.get(key)
+        if value not in (None, '', 'ok'):
+            return {'error': 'update check failed (%s: %s)' % (key, value)}
+    packages = []
+    for key in ('upgrade_packages', 'new_packages', 'reinstall_packages', 'downgrade_packages'):
+        for pkg in data.get(key) or []:
+            if isinstance(pkg, dict) and pkg.get('name'):
+                packages.append({'name': str(pkg['name']),
+                                 'current': str(pkg.get('current_version') or pkg.get('old_version') or ''),
+                                 'new': str(pkg.get('new_version') or pkg.get('version') or '')})
+    reboot = any(str(data.get(k, '0')) == '1' for k in ('needs_reboot', 'upgrade_needs_reboot'))
+    return {'error': None, 'packages': packages, 'major': str(data.get('upgrade_major_version') or ''),
+            'reboot': reboot, 'size': str(data.get('download_size') or '')}
+
+
+def firmware_signature(summary):
+    """Identifies one set of available updates; empty when there is nothing to install."""
+    parts = sorted('%s=%s' % (p['name'], p['new']) for p in summary.get('packages', []))
+    if summary.get('major'):
+        parts.append('major=%s' % summary['major'])
+    return ';'.join(parts)
+
+
+def firmware_event(summary, now=None):
+    pkgs = summary['packages']
+    core = next((p for p in pkgs if p['name'] in CORE_PACKAGES), None)
+    if pkgs:
+        title = '%d update%s available' % (len(pkgs), '' if len(pkgs) == 1 else 's')
+        if core and core['new']:
+            title += ' (OPNsense %s)' % core['new']
+    else:
+        title = 'OPNsense %s is available' % summary['major']
+    message = 'Updates are ready to install under System > Firmware > Updates.'
+    if summary['reboot']:
+        message += ' The firewall will need a reboot afterwards.'
+    if summary['major']:
+        message += ' A major upgrade to %s is also available.' % summary['major'] if pkgs else ''
+    lines = ['%s %s -> %s' % (p['name'], p['current'] or '(new)', p['new'] or '?') for p in pkgs[:25]]
+    if len(pkgs) > 25:
+        lines.append('... and %d more' % (len(pkgs) - 25))
+    fields = {'updates': str(len(pkgs)), 'download': summary['size'], 'reboot': 'yes' if summary['reboot'] else 'no',
+              'major': summary['major'], 'packages': '\n'.join(lines)}
+    sig = firmware_signature(summary)
+    return make_event('firmware', title, message, 'info', fields, 'firmware:%08x' % (hash(sig) & 0xffffffff), now)
+
+
+def run_firmware_check(stop=None, timeout=900, status_file=None, clock=time.time, sleep=time.sleep, runner=None):
+    """Start OPNsense's update check and wait for its result file. Returns parse_firmware()'s summary."""
+    status_file = status_file or FIRMWARE_STATUS
+
+    def mtime():
+        try:
+            return os.stat(status_file).st_mtime
+        except OSError:
+            return None
+
+    start, before = clock(), mtime()
+    try:
+        (runner or subprocess.run)(['/usr/local/sbin/configctl', 'firmware', 'check'], capture_output=True,
+                                   timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {'error': 'cannot start the update check: %s' % exc}
+    while clock() - start < timeout:
+        if stop is not None and stop.is_set():
+            return None
+        changed = mtime()
+        if changed is not None and changed != before:
+            try:
+                with open(status_file) as fh:
+                    return parse_firmware(json.load(fh))
+            except ValueError:
+                pass            # still being written
+            except OSError as exc:
+                return {'error': str(exc)}
+        sleep(5)
+    return {'error': 'the update check did not finish within %d minutes' % (timeout // 60)}
+
+
+class FirmwareWatcher:
+    """Daily update check; notifies once per distinct set of available updates."""
+
+    INTERVAL = 86400
+    FIRST_DELAY = 900       # give the firewall time to settle after a boot
+
+    def __init__(self, notified='', last_check=None):
+        self.notified = notified or ''
+        self.last_check = last_check
+        self.last_error = None
+        self.last_count = None
+
+    def state(self):
+        return {'firmware_notified': self.notified, 'firmware_last_check': self.last_check}
+
+    def next_check(self, started):
+        first = started + self.FIRST_DELAY
+        if not self.last_check:
+            return first
+        return max(first, self.last_check + self.INTERVAL)
+
+    def result(self, summary, now):
+        """Record a finished check; returns an event when there is a new set of updates."""
+        self.last_check = now
+        if summary is None:
+            return None
+        if summary.get('error'):
+            self.last_error = summary['error']
+            return None
+        self.last_error = None
+        self.last_count = len(summary['packages'])
+        sig = firmware_signature(summary)
+        if not sig:
+            self.notified = ''          # all installed: the next set of updates gets announced again
+            return None
+        if sig == self.notified:
+            return None
+        self.notified = sig
+        return firmware_event(summary, now)
 
 
 # --------------------------------------------------------------------------

@@ -40,6 +40,8 @@
                 <div><b>{{ lang._('State') }}</b><span id="nf-st-state">&hellip;</span></div>
                 <div><b>{{ lang._('Channels') }}</b><span id="nf-st-channels">&hellip;</span></div>
                 <div><b>{{ lang._('Sent since start') }}</b><span id="nf-st-sent">&ndash;</span></div>
+                <div><b>{{ lang._('Waiting to retry') }}</b><span id="nf-st-pending">&ndash;</span></div>
+                <div><b>{{ lang._('Firmware check') }}</b><span id="nf-st-firmware">&ndash;</span></div>
                 <div><b>{{ lang._('Version') }}</b><span id="nf-st-version">&ndash;</span>
                     <button class="btn btn-xs btn-default" id="nf-btn-update-check" type="button">{{ lang._('Check for updates') }}</button>
                     <span id="nf-update-result" class="nf-result"></span></div>
@@ -238,6 +240,19 @@ $(function () {
             $('#nf-st-state').html(state);
             $('#nf-st-channels').html(r.channels && r.channels.length ? esc(r.channels.join(', ')) : '<span class="text-warning">{{ lang._('none enabled') }}</span>');
             $('#nf-st-sent').text(r.running ? (m.sent || 0) : '–');
+            const pending = r.running ? (m.pending || 0) : null;
+            $('#nf-st-pending').html(pending === null ? '&ndash;' : pending > 0
+                ? '<span class="text-warning"><i class="fa fa-clock-o"></i> ' + pending + '</span>' : '0');
+            const fw = (r.running && m.firmware) || null;
+            let fwText = '&ndash;';
+            if (fw && !fw.enabled) { fwText = '<span class="text-muted">{{ lang._('off') }}</span>'; }
+            else if (fw && fw.running) { fwText = '<i class="fa fa-spinner fa-pulse"></i> {{ lang._('checking now') }}'; }
+            else if (fw && fw.error) { fwText = '<span class="text-danger" title="' + esc(fw.error) + '"><i class="fa fa-times"></i> {{ lang._('failed') }}</span> <small>{{ lang._('next') }} ' + fmtTime(fw.next_check) + '</small>'; }
+            else if (fw && fw.last_check) {
+                fwText = (fw.updates ? '<b>' + fw.updates + ' {{ lang._('updates') }}</b>' : '{{ lang._('up to date') }}') +
+                    ' <small>' + fmtTime(fw.last_check) + '</small>';
+            } else if (fw) { fwText = '<small>{{ lang._('first check') }} ' + fmtTime(fw.next_check) + '</small>'; }
+            $('#nf-st-firmware').html(fwText);
             $('#nf-st-version').text(r.version || '?');
             const files = (r.running && m.files) ? m.files : [];
             $('#nf-st-files').html(files.length ? files.map(function (f) {
@@ -280,8 +295,14 @@ $(function () {
             if (!r.history.length) { body.html('<tr><td colspan="4" class="text-muted">{{ lang._('No notifications yet.') }}</td></tr>'); return; }
             body.html(r.history.map(function (h) {
                 const res = $.map(h.results || {}, function (v, k) {
-                    return v === 'ok' ? '<span class="text-success"><i class="fa fa-check"></i> ' + esc(k) + '</span>'
-                        : '<span class="text-danger" title="' + esc(v) + '"><i class="fa fa-times"></i> ' + esc(k) + ': ' + esc(v.replace(/^error: /, '').slice(0, 80)) + '</span>';
+                    if (v === 'ok') { return '<span class="text-success"><i class="fa fa-check"></i> ' + esc(k) + '</span>'; }
+                    if (v.indexOf('ok ') === 0) {
+                        return '<span class="text-success" title="' + esc(v) + '"><i class="fa fa-check"></i> ' + esc(k) + ' <small>' + esc(v.slice(3).replace(/[()]/g, '')) + '</small></span>';
+                    }
+                    if (v.indexOf('retrying: ') === 0) {
+                        return '<span class="text-warning" title="' + esc(v) + '"><i class="fa fa-clock-o"></i> ' + esc(k) + ': {{ lang._('waiting to retry') }}</span>';
+                    }
+                    return '<span class="text-danger" title="' + esc(v) + '"><i class="fa fa-times"></i> ' + esc(k) + ': ' + esc(v.replace(/^error: /, '').slice(0, 80)) + '</span>';
                 });
                 return '<tr><td>' + fmtTime(h.time) + '</td>' +
                     '<td><span class="label nf-sev ' + (SEV_CLASS[h.severity] || 'label-default') + '">' + esc(h.severity) + '</span></td>' +

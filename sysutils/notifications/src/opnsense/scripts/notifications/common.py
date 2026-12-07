@@ -7,7 +7,9 @@ Only the Python standard library is used, so nothing has to be installed on OPNs
 import json
 import os
 import socket
+import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 
 CONFIG_XML = os.environ.get('NOTIFY_CONFIG_XML', '/conf/config.xml')
@@ -15,6 +17,7 @@ DATA_DIR = os.environ.get('NOTIFY_DATA_DIR', '/var/db/notifications')
 HISTORY_FILE = os.path.join(DATA_DIR, 'history.jsonl')
 STATE_FILE = os.path.join(DATA_DIR, 'state.json')
 STATUS_FILE = os.path.join(DATA_DIR, 'status.json')
+PENDING_FILE = os.path.join(DATA_DIR, 'pending.json')
 PID_FILE = os.environ.get('NOTIFY_PID_FILE', '/var/run/notifications.pid')
 VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'VERSION')
 
@@ -27,10 +30,12 @@ DEFAULT_LOGS = ('/var/log/audit/latest.log', '/var/log/system/latest.log')
 
 # section -> field -> default (mirrors Notifications.xml)
 SECTIONS = {
-    'general': {'enabled': '0', 'hostname': '', 'cooldown': '60', 'extra_logs': '', 'update_check': '0'},
+    'general': {'enabled': '0', 'hostname': '', 'cooldown': '60', 'extra_logs': '', 'update_check': '0',
+                'retry_hours': '24'},
     'events': {
         'webgui_login': '1', 'webgui_fail': '1', 'webgui_logout': '0', 'ssh_login': '1', 'ssh_fail': '1',
-        'console_login': '1', 'privilege': '1', 'config_change': '1', 'gateway': '1', 'boot': '1',
+        'console_login': '1', 'privilege': '1', 'ssh_reminder': '0', 'ssh_reminder_interval': '60',
+        'config_change': '1', 'gateway': '1', 'boot': '1', 'firmware': '1',
         'trusted_networks': '', 'fail_threshold': '1', 'fail_window': '300',
     },
     'email': {
@@ -87,6 +92,7 @@ def hostname(cfg):
 
 def make_event(kind, title, message='', severity='info', fields=None, key=None, now=None):
     return {
+        'id': uuid.uuid4().hex[:16],
         'time': now if now is not None else time.time(),
         'kind': kind,
         'severity': severity if severity in SEVERITIES else 'info',
@@ -133,12 +139,42 @@ def write_json(path, data):
 # history (one JSON object per line, newest last)
 # --------------------------------------------------------------------------
 
+# the monitor writes history from two threads (sending and housekeeping)
+_history_lock = threading.Lock()
+
+
 def append_history(event, results):
     _ensure_dir()
-    entry = {k: event[k] for k in ('time', 'kind', 'severity', 'title', 'message', 'fields')}
+    entry = {k: event.get(k) for k in ('id', 'time', 'kind', 'severity', 'title', 'message', 'fields')}
     entry['results'] = results
-    with open(HISTORY_FILE, 'a') as fh:
+    with _history_lock, open(HISTORY_FILE, 'a') as fh:
         fh.write(json.dumps(entry) + '\n')
+
+
+def update_history(event_id, results):
+    """Merge new per-channel results into an existing history entry (used when a retry finishes)."""
+    if not event_id:
+        return False
+    with _history_lock:
+        try:
+            with open(HISTORY_FILE) as fh:
+                lines = fh.readlines()
+        except OSError:
+            return False
+        for i in range(len(lines) - 1, -1, -1):
+            try:
+                entry = json.loads(lines[i])
+            except ValueError:
+                continue
+            if entry.get('id') == event_id:
+                entry.setdefault('results', {}).update(results)
+                lines[i] = json.dumps(entry) + '\n'
+                tmp = HISTORY_FILE + '.tmp'
+                with open(tmp, 'w') as fh:
+                    fh.writelines(lines)
+                os.replace(tmp, HISTORY_FILE)
+                return True
+    return False
 
 
 def read_history(limit=200):
@@ -159,16 +195,17 @@ def read_history(limit=200):
 
 
 def trim_history():
-    try:
-        with open(HISTORY_FILE) as fh:
-            lines = fh.readlines()
-    except OSError:
-        return
-    if len(lines) > HISTORY_MAX:
-        tmp = HISTORY_FILE + '.tmp'
-        with open(tmp, 'w') as fh:
-            fh.writelines(lines[-HISTORY_KEEP:])
-        os.replace(tmp, HISTORY_FILE)
+    with _history_lock:
+        try:
+            with open(HISTORY_FILE) as fh:
+                lines = fh.readlines()
+        except OSError:
+            return
+        if len(lines) > HISTORY_MAX:
+            tmp = HISTORY_FILE + '.tmp'
+            with open(tmp, 'w') as fh:
+                fh.writelines(lines[-HISTORY_KEEP:])
+            os.replace(tmp, HISTORY_FILE)
 
 
 def clear_history():

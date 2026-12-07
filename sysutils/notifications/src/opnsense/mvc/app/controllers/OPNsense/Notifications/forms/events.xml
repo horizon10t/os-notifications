@@ -45,6 +45,18 @@
         <help>Someone switched user with su or ran a command with sudo (and failed attempts).</help>
     </field>
     <field>
+        <id>notifications.events.ssh_reminder</id>
+        <label>Remind me while SSH is enabled</label>
+        <type>checkbox</type>
+        <help>Keep sending a reminder for as long as the SSH server is enabled (System &gt; Settings &gt; Administration), so it is not left on by accident. You get one last message when it is turned off.</help>
+    </field>
+    <field>
+        <id>notifications.events.ssh_reminder_interval</id>
+        <label>Reminder interval (minutes)</label>
+        <type>text</type>
+        <help>How often to remind you. The first reminder comes this long after SSH was turned on.</help>
+    </field>
+    <field>
         <type>header</type>
         <label>System</label>
     </field>
@@ -65,6 +77,12 @@
         <label>Firewall started</label>
         <type>checkbox</type>
         <help>Sent once after the firewall boots.</help>
+    </field>
+    <field>
+        <id>notifications.events.firmware</id>
+        <label>Firmware updates available</label>
+        <type>checkbox</type>
+        <help>Once a day, run the same check as System &gt; Firmware &gt; Check for updates, and tell you what can be installed, how big the download is and whether it needs a reboot. You hear about each set of updates once.</help>
     </field>
     <field>
         <type>header</type>

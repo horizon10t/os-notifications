@@ -27,12 +27,20 @@ FIELD_LABELS = {
     'gateway': 'Gateway', 'status': 'Status', 'previous': 'Previous status', 'monitor': 'Monitor IP',
     'delay': 'Latency', 'loss': 'Packet loss', 'stddev': 'Jitter', 'booted': 'Booted at', 'version': 'Version',
     'rule': 'Rule', 'log': 'Log file', 'program': 'Program',
+    'enabled_for': 'Enabled for', 'enabled_since': 'Enabled since', 'port': 'Port', 'root_login': 'Root login',
+    'password_login': 'Password login', 'listen': 'Listening on', 'running': 'Running', 'reminder': 'Reminder #',
+    'updates': 'Updates', 'download': 'Download size', 'reboot': 'Reboot needed', 'major': 'Major upgrade',
+    'packages': 'Packages', 'delivery': 'Delivery',
 }
 CA_FILES = ('/usr/local/etc/ssl/cert.pem', '/etc/ssl/cert.pem')
 
 
 class ChannelError(Exception):
-    pass
+    """retry=True marks a temporary problem (no connection, timeout, server busy) worth trying again."""
+
+    def __init__(self, message, retry=False):
+        super().__init__(message)
+        self.retry = retry
 
 
 def _tls_context(verify=True):
@@ -80,7 +88,7 @@ def render_html(event, host):
     colour = SEVERITY_COLOUR[event['severity']]
     rows = ''.join(
         '<tr><td style="padding:6px 12px 6px 0;color:#666;white-space:nowrap;vertical-align:top">%s</td>'
-        '<td style="padding:6px 0;color:#222;word-break:break-word">%s</td></tr>' % (e(k), e(v))
+        '<td style="padding:6px 0;color:#222;word-break:break-word">%s</td></tr>' % (e(k), e(v).replace('\n', '<br>'))
         for k, v in _field_rows(event) + [('Firewall', host), ('Time', _when(event))])
     message = ('<p style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#333">%s</p>' % e(event['message'])
                if event.get('message') else '')
@@ -162,15 +170,21 @@ def send_email(c, event, host):
                 smtp.quit()
             except (smtplib.SMTPException, OSError):
                 pass
+    # order matters: the smtplib and ssl errors are all subclasses of OSError
     except smtplib.SMTPAuthenticationError as exc:
         raise ChannelError('login refused by the server (%s): check the username and (app) password'
                            % exc.smtp_code)
+    except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected) as exc:
+        raise ChannelError('SMTP connection to %s:%d failed: %s' % (server, port, exc), retry=True)
+    except smtplib.SMTPResponseException as exc:
+        # 4xx replies are temporary by definition (server busy, greylisting); 5xx are permanent
+        raise ChannelError('SMTP error: %s' % exc, retry=400 <= exc.smtp_code < 500)
     except smtplib.SMTPException as exc:
         raise ChannelError('SMTP error: %s' % exc)
     except ssl.SSLError as exc:
         raise ChannelError('TLS error: %s (try another encryption setting or port)' % exc.reason)
     except OSError as exc:
-        raise ChannelError('cannot reach %s:%d: %s' % (server, port, exc.strerror or exc))
+        raise ChannelError('cannot reach %s:%d: %s' % (server, port, exc.strerror or exc), retry=True)
 
 
 def http_post(url, payload, headers=None, verify=True):
@@ -183,11 +197,14 @@ def http_post(url, payload, headers=None, verify=True):
             return resp.status, resp.read(4000)
     except urllib.error.HTTPError as exc:
         body = exc.read(300).decode('utf-8', 'replace').strip()
-        raise ChannelError('HTTP %d %s' % (exc.code, body or exc.reason))
+        # server trouble or rate limiting is worth retrying; other 4xx (bad token, bad request) is not
+        raise ChannelError('HTTP %d %s' % (exc.code, body or exc.reason), retry=exc.code >= 500 or exc.code == 429)
     except urllib.error.URLError as exc:
-        raise ChannelError('cannot reach %s: %s' % (url.split('?')[0], exc.reason))
+        reason = exc.reason
+        retry = not isinstance(reason, ssl.SSLCertVerificationError)
+        raise ChannelError('cannot reach %s: %s' % (url.split('?')[0], reason), retry=retry)
     except OSError as exc:
-        raise ChannelError(str(exc))
+        raise ChannelError(str(exc), retry=True)
 
 
 def send_telegram(c, event, host):
@@ -209,7 +226,7 @@ def send_telegram(c, event, host):
                         'disable_web_page_preview': True})
     except ChannelError as exc:
         # never leak the bot token into the history or logs
-        raise ChannelError(str(exc).replace(c['bot_token'], '***'))
+        raise ChannelError(str(exc).replace(c['bot_token'], '***'), retry=exc.retry)
 
 
 NTFY_PRIORITY = {'info': 3, 'warning': 4, 'critical': 5}
@@ -262,17 +279,17 @@ def send_webhook(c, event, host):
 CHANNELS = (('email', send_email), ('telegram', send_telegram), ('ntfy', send_ntfy), ('webhook', send_webhook))
 
 
-def dispatch(cfg, event, only=None, force=False):
+def deliver(cfg, event, names=None, force=False):
     """Send `event` through every enabled channel that wants its severity.
 
-    only: restrict to one channel; force: ignore the enabled flag and severity filter (test sends).
-    Returns {channel: "ok" | "error: ..."}.
+    names: only these channels (retries); force: ignore the enabled flag and severity filter (test sends).
+    Returns ({channel: "ok" | "error: ..."}, [channels that failed with a temporary error]).
     """
     host = hostname(cfg)
-    results = {}
+    results, retryable = {}, []
     for name, send in CHANNELS:
         c = cfg[name]
-        if only and name != only:
+        if names is not None and name not in names:
             continue
         if not force:
             if c.get('enabled') != '1':
@@ -284,6 +301,13 @@ def dispatch(cfg, event, only=None, force=False):
             results[name] = 'ok'
         except ChannelError as exc:
             results[name] = 'error: %s' % exc
+            if exc.retry:
+                retryable.append(name)
         except Exception as exc:  # noqa: BLE001 - one broken channel must not stop the others
             results[name] = 'error: %s: %s' % (type(exc).__name__, exc)
-    return results
+    return results, retryable
+
+
+def dispatch(cfg, event, only=None, force=False):
+    """Like deliver() but just the results; only: restrict to one channel."""
+    return deliver(cfg, event, [only] if only else None, force)[0]

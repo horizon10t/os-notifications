@@ -18,6 +18,12 @@
         <help>The same event (same type, user and source) is sent at most once in this period. 0 sends every event.</help>
     </field>
     <field>
+        <id>notifications.general.retry_hours</id>
+        <label>Keep retrying for (hours)</label>
+        <type>text</type>
+        <help>When a notification cannot be sent because the internet or the mail server is down, keep trying for this long (it also survives a reboot). Late notifications say how late they are. 0 turns retrying off. Wrong passwords and similar settings errors are never retried.</help>
+    </field>
+    <field>
         <id>notifications.general.extra_logs</id>
         <label>Extra log files</label>
         <type>text</type>

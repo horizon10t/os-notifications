@@ -1,85 +1,100 @@
 # os-notifications
 
-An OPNsense plugin that sends you a message when something happens on your firewall.
+Security and system event notifications for OPNsense, configured entirely from the web interface.
 
-I wanted to know when someone logged in to my firewall, or tried to. For a while I had a
-script that watched the logs and emailed me. It worked, but every change meant SSHing in and
-editing it by hand. So I turned it into a proper plugin you can set up from the web UI.
+os-notifications monitors the firewall's logs and system state and sends an alert when
+something of interest occurs: a login, a failed authentication attempt, a configuration change,
+a gateway failure, or available firmware updates. Alerts can be delivered by email, Telegram,
+ntfy or webhook.
 
-It can tell you about:
+## Features
 
-- Web GUI logins, failed logins and (if you want) logouts
-- SSH logins and failed SSH logins, including people trying user names that don't exist
-- Logins on the console
-- Someone using `su` or `sudo`
-- Configuration changes, with who made them and what changed
-- A gateway going down, losing packets, getting slow, or coming back
-- The firewall rebooting
-- Anything else that shows up in a log file, using your own patterns (see [Log rules](#log-rules))
+**Monitored events**
 
-And it can send to:
+- Web GUI logins, failed logins and, optionally, logouts
+- SSH logins and failed SSH authentication, including attempts with non-existent user names
+- Console logins
+- Privilege changes through `su` and `sudo`
+- SSH service left enabled (see [SSH reminder](#ssh-reminder))
+- Configuration changes, including the user responsible and the change description
+- Gateway status: down, packet loss, high latency and recovery
+- System startup
+- Available firmware updates (see [Firmware updates](#firmware-updates))
+- Custom log patterns (see [Log rules](#log-rules))
 
-- Email (any SMTP server)
+**Delivery channels**
+
+- Email (any SMTP server, with STARTTLS or SSL/TLS)
 - Telegram
 - ntfy
-- A webhook: plain JSON, Slack, Mattermost, Discord, Gotify or Microsoft Teams
+- Webhook: generic JSON, Slack, Mattermost, Discord, Gotify or Microsoft Teams
 
-It doesn't need any extra packages. It's a small Python script plus the usual OPNsense
-pages, and it uses the Python that comes with OPNsense.
+**Reliability**
 
-## Installing
+- Notifications that fail due to temporary errors are queued and retried, and the queue persists
+  across reboots (see [Delivery during outages](#delivery-during-outages))
+- Per-channel minimum severity, trusted networks, failure thresholds and repeat suppression to
+  control alert volume
 
-SSH into the firewall as root (option 8 gets you a shell) and run:
+The plugin has no external dependencies. The backend is written in Python and uses only the
+standard library included with OPNsense.
+
+## Installation
+
+### From the package repository (recommended)
+
+Open a root shell on the firewall (console option 8 or SSH) and add the repository:
 
 ```sh
 fetch -o - https://horizon10t.github.io/os-notifications/setup.sh | sh
 ```
 
-That adds my package repository. Now go to **System > Firmware > Plugins**, hit
-**Check for updates**, and install **os-notifications**. Updates come through the normal
-firmware page after that, same as any other plugin.
+Then go to **System > Firmware > Plugins**, click **Check for updates**, and install
+**os-notifications**. Subsequent updates are delivered through the standard firmware page,
+like any other plugin.
 
-If you'd rather not add a repository, you can copy the files straight from GitHub instead:
+### Manual installation
+
+To install directly from GitHub without adding a repository:
 
 ```sh
 fetch -o - https://raw.githubusercontent.com/horizon10t/os-notifications/main/install.sh | sh
 ```
 
-That way the web UI restarts once, so you'll have to log back in.
+This method restarts the web interface once, and you will need to log in again.
 
-## Setting it up
+## Configuration
 
-Everything is under **Services > Notifications**.
+All settings are located under **Services > Notifications**.
 
-1. Open the **Channels** tab and fill in whichever ones you want. Each one has a
-   **Save and send test** button. Use it, and don't move on until the test arrives.
-2. Open the **Events** tab and untick anything you don't care about. You'll probably want to
-   put your LAN in **Trusted networks**, otherwise you get a message every time you log in
-   yourself.
-3. Go back to **General**, tick **Enable** and click **Apply**.
+1. **Channels:** configure one or more delivery channels. Use **Save and send test** to confirm
+   that each channel works before continuing.
+2. **Events:** select the events to report. Adding your management network to
+   **Trusted networks** is recommended so that your own logins do not generate alerts.
+3. **General:** select **Enable** and click **Apply**.
 
-The status box on the General tab should now say it's running. It also lists the log files
-it's watching, with a green tick next to each one it can read.
+The status panel on the General tab shows whether the service is running and lists each
+monitored log file along with whether it is readable.
 
-### Some notes on the channels
+### Channel notes
 
-**Email.** Gmail and Microsoft 365 won't take your normal password, so make an app password and
-use that. Port 587 goes with STARTTLS and port 465 goes with SSL/TLS. Mixing them up is the
-usual reason a test hangs and then fails. If you're sending through a relay on your own
-network that has a self-signed certificate, untick **Verify certificate** (it's under
-advanced settings).
+**Email.** Gmail and Microsoft 365 require an app password rather than the account password.
+Use port 587 with STARTTLS or port 465 with SSL/TLS. A mismatched port and encryption setting
+is the most common cause of a test that stalls and then fails. For internal relays with
+self-signed certificates, disable **Verify certificate** under the advanced settings.
 
-**Telegram.** Message @BotFather to create a bot and you'll get a token. Send your new bot any
-message, then open `https://api.telegram.org/bot<your token>/getUpdates` in a browser. Your
-chat ID is in there. Group IDs start with a minus sign.
+**Telegram.** Create a bot through @BotFather to obtain a token. Send the bot a message, then open
+`https://api.telegram.org/bot<token>/getUpdates` to find your chat ID. Group chat IDs begin with
+a minus sign.
 
-**ntfy.** Pick a topic and subscribe to it in the ntfy app. On the public ntfy.sh server anyone
-who guesses the topic name can read your messages, so make it something random. Gateway-down
-alerts are sent at the highest priority, so they'll get through even if your phone is on
-do-not-disturb (depending on your ntfy settings).
+**ntfy.** Choose a topic and subscribe to it in the ntfy app. Topics on the public ntfy.sh server
+are readable by anyone who knows the name, so use a long random topic name. Gateway-down
+alerts are sent at maximum priority, which can bypass do-not-disturb depending on your ntfy
+client settings.
 
-**Webhook.** Paste the URL and pick the format. For Gotify, put the app token in the URL
-(`https://gotify.example.com/message?token=...`). The generic JSON format looks like this:
+**Webhook.** Enter the URL and select the payload format. For Gotify, include the application
+token in the URL (`https://gotify.example.com/message?token=...`). The generic JSON payload has
+the following structure:
 
 ```json
 {
@@ -87,114 +102,170 @@ do-not-disturb (depending on your ntfy settings).
   "severity": "warning",
   "title": "Failed SSH login for root from 203.0.113.50 (5 attempts)",
   "message": "SSH authentication failed for user \"root\" from 203.0.113.50.",
-  "host": "fw.home.lan",
+  "host": "fw.example.lan",
   "time": "2026-12-07T21:14:03+1300",
   "fields": { "user": "root", "source": "203.0.113.50", "attempts": "5" }
 }
 ```
 
-You can also set a minimum level for each channel. I get everything by email but only
-critical stuff (gateways going down) on my phone.
+Each channel has a **minimum severity** setting. You can, for example, deliver all events by email
+and send only critical events, such as gateway failures, to a mobile device.
 
-## Cutting down the noise
+## Reducing alert volume
 
-An internet-facing SSH port gets hit all day, so there are a few ways to calm things down:
+Internet-facing services can generate a large number of failed login attempts. The following
+settings control how these are reported:
 
-- **Trusted networks**: successful logins from these addresses are ignored. Failed ones are
-  always reported, even from a trusted address.
-- **Failed attempts before alert**: set this to 5 and you only hear about it after 5 failures
-  from the same address within the time window (5 minutes by default). The alert tells you how
-  many attempts there were.
-- **Repeat suppression**: the same thing from the same user and address is only sent once per
-  period (60 seconds by default). Set it to 0 if you want every single one.
+| Setting | Behaviour |
+|---|---|
+| **Trusted networks** | Successful logins from these addresses or networks are not reported. Failed logins are always reported, regardless of source. |
+| **Failed attempts before alert** | An alert is sent only after this many failures from the same source within the failure window (300 seconds by default). The alert includes the attempt count. |
+| **Repeat suppression** | Identical events (same type, user and source) are sent at most once per period (60 seconds by default). Set to 0 to report every event. |
 
-Honestly though, if you're getting a lot of failed SSH alerts, the real fix is to not have SSH
-open to the internet.
+A high volume of failed SSH attempts usually indicates that SSH is exposed to the internet.
+Restricting access with firewall rules or a VPN is the most effective remedy.
+
+## SSH reminder
+
+When **Remind me while SSH is enabled** is selected on the Events tab, the plugin sends a
+recurring reminder for as long as the SSH server remains enabled. This helps ensure that SSH
+access enabled for temporary maintenance is not left on unintentionally.
+
+- The interval defaults to 60 minutes and can be set from 5 minutes to one week.
+- The first reminder is sent one interval after SSH is enabled.
+- Each reminder states how long SSH has been enabled, the listening port, and whether root
+  login and password authentication are permitted.
+- A final notification is sent when SSH is disabled.
+
+SSH is considered enabled if it is turned on under **System > Settings > Administration** or if
+an `sshd` process is running, so a manually started SSH server is also detected. Reminders are
+sent with warning severity.
+
+## Firmware updates
+
+The plugin runs the same check as **System > Firmware > Check for updates** once a day, and
+15 minutes after the system starts. When updates are available, a single notification lists the
+packages, the download size and whether a reboot is required.
+
+Each set of updates is reported once. A new notification is sent only when the available
+updates change. The General tab shows the time and result of the most recent check.
+
+## Delivery during outages
+
+A gateway-down alert often cannot be delivered at the moment it occurs, because the connection
+it would use is unavailable. To address this, notifications that fail for temporary reasons
+(no connectivity, timeouts, or a temporarily unavailable mail server) are queued and retried
+after 1, 2, 5, 10 and 15 minutes, and every 30 minutes thereafter. When a gateway recovers, all
+queued notifications are retried immediately.
+
+Delayed notifications state how late they were delivered, and the History tab records both the
+pending and the final delivery state. The queue is stored on disk and survives a reboot.
+
+The retry period is set by **Keep retrying for** on the General tab (24 hours by default; 0
+disables retries). Configuration errors, such as incorrect credentials or an invalid Telegram
+token, are not retried.
 
 ## Log rules
 
-The **Log rules** tab lets you match any log file against a regular expression. Each rule has
-a log file, a pattern (Python regex) and a severity. A couple of examples:
+The **Log rules** tab allows any log file to be matched against a regular expression. Each rule
+specifies a log file, a Python regular expression and a severity. Examples:
 
-| What | Log file | Pattern |
+| Purpose | Log file | Pattern |
 |---|---|---|
-| A network port lost link | `/var/log/system/latest.log` | `link state changed to DOWN` |
-| An IP moved to a different MAC (possible conflict) | `/var/log/system/latest.log` | `arp: .* moved from` |
+| Interface link loss | `/var/log/system/latest.log` | `link state changed to DOWN` |
+| IP address moved to a different MAC (possible conflict) | `/var/log/system/latest.log` | `arp: .* moved from` |
 
-Rules take effect a few seconds after you save them, so you don't need to click Apply.
-Be careful with busy logs like the firewall log (`/var/log/filter/latest.log`). A loose pattern
-there can send you hundreds of messages. Repeat suppression applies to rules too, which helps.
+Rule changes take effect within a few seconds of saving and do not require **Apply**. Use
+specific patterns on high-volume logs such as the firewall log (`/var/log/filter/latest.log`),
+as broad patterns can produce a large number of notifications. Repeat suppression also applies
+to log rules.
 
-If a pattern isn't valid, the General tab tells you which rule it is.
+Invalid patterns are reported on the General tab, identifying the affected rule.
 
-## When something doesn't work
+## Troubleshooting
 
-**Start with the History tab.** It lists every notification the plugin tried to send and what
-each channel said back. Errors like a wrong password or a bad token show up there.
+**Check the History tab first.** It records every notification attempt and the response from
+each channel, including authentication and token errors.
 
-**Nothing at all happens.** Check that the status box says it's running and that the log files
-have green ticks. You can also look at `/var/log/system/latest.log` for lines from
-`notifications`.
+**No notifications are sent.** Confirm that the status panel shows the service as running and
+that all monitored log files are readable. Service messages are also written to
+`/var/log/system/latest.log` under the `notifications` identifier.
 
-**Web GUI logins work but SSH ones don't.** Run this on the firewall and see where your SSH
-messages actually end up:
+**Web GUI events are reported but SSH events are not.** Determine where SSH messages are logged:
 
 ```sh
 grep -h sshd /var/log/audit/latest.log /var/log/system/latest.log | tail
 ```
 
-If they're in some other file, add it under **Extra log files** on the General tab (advanced
-settings).
+If they are written to a different file, add it under **Extra log files** in the General tab's
+advanced settings.
 
-**You get a "Configuration changed" message every time you save something.** That's on
-purpose, since saving changes config.xml. Turn it off on the Events tab if it bugs you.
+**A configuration change notification is sent on every save.** This is expected, because saving
+any setting writes to config.xml. The event can be disabled on the Events tab.
 
-If you're still stuck, open an issue and include what the History tab shows.
+If the issue persists, open an issue on GitHub and include the relevant History tab entries.
 
-## How it works
+## Architecture
 
-There's a background service called `notifications`. It follows the audit and system logs,
-reads only the new lines, and keeps going when the logs rotate at midnight. Every 30 seconds it
-checks the gateway status, and it notices when config.xml changes. That's also how it picks up
-new settings, so there's nothing to restart. It runs like any other OPNsense service, so it
-shows up under **System > Diagnostics > Services** and you can stop or start it from the top
-of the plugin page.
+The plugin runs a background service, `notifications`, which:
 
-Sending happens on a separate thread, so a slow mail server doesn't make it miss log lines.
+- follows the audit and system logs, processing only new entries and continuing across log
+  rotation;
+- polls gateway status every 30 seconds;
+- detects changes to config.xml, which is also how new settings are applied without a restart.
 
-## Removing it
+Notifications are delivered on a separate thread so that slow channels do not delay log
+processing. Queued retries are stored in `/var/db/notifications/pending.json`.
 
-Uninstall it from **System > Firmware > Plugins**. If you used `install.sh`:
+The service integrates with the standard OPNsense service framework. It appears under
+**System > Diagnostics > Services** and can be started or stopped from the plugin page.
+
+## Uninstallation
+
+Remove the plugin from **System > Firmware > Plugins**. If it was installed manually with
+`install.sh`:
 
 ```sh
 fetch -o - https://raw.githubusercontent.com/horizon10t/os-notifications/main/install.sh | sh -s -- uninstall
 ```
 
-Your settings stay in config.xml either way, so if you reinstall later it picks up where you
-left off. To drop my package repository as well:
+Settings are retained in config.xml in either case and are restored if the plugin is reinstalled.
+To also remove the package repository:
 
 ```sh
 rm /usr/local/etc/pkg/repos/notifications.conf
 rm -r /usr/local/etc/pkg/fingerprints/notifications
 ```
 
-## Working on it
+## Development
 
 ```sh
-sh ci/check.sh                 # syntax checks plus the tests
-python3 tests/test_backend.py  # just the tests, runs on Windows/macOS/Linux
+sh ci/check.sh                 # syntax checks and test suite
+python3 tests/test_backend.py  # test suite only (Windows, macOS or Linux)
 ```
 
-The plugin itself is in `sysutils/notifications`. Most of the logic is in the Python under
-`src/opnsense/scripts/notifications`: `events.py` reads the logs, `channels.py` sends the
-messages, and `notifyd.py` is the service that ties them together.
+The plugin source is located in `sysutils/notifications`. The backend is in
+`src/opnsense/scripts/notifications`:
 
-To release, bump the version in both `sysutils/notifications/Makefile` and the `VERSION` file,
-then push a tag that matches (`v0.1.1` and so on). GitHub Actions builds the package in a
-FreeBSD VM and publishes it. Pushing without a tag just runs the checks.
+| File | Purpose |
+|---|---|
+| `events.py` | Log parsing and event detection |
+| `channels.py` | Notification delivery |
+| `retry.py` | Persistent retry queue |
+| `notifyd.py` | Service entry point |
+
+### Releasing
+
+1. Update the version in both `sysutils/notifications/Makefile` (`PLUGIN_VERSION`) and the
+   `VERSION` file.
+2. Push a matching tag, for example `v0.2.0`.
+
+GitHub Actions builds the package in a FreeBSD VM and publishes it to the package repository.
+Pushes without a tag run the checks only.
 
 ## License
 
-BSD 2-Clause, same as OPNsense. See [LICENSE](LICENSE).
+BSD 2-Clause, consistent with OPNsense. See [LICENSE](LICENSE).
 
-This is a personal project and isn't affiliated with Deciso or OPNsense.
+This project is independent and is not affiliated with or endorsed by Deciso B.V. or the
+OPNsense project.

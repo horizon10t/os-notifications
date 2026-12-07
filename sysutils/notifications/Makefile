@@ -1,5 +1,5 @@
 PLUGIN_NAME=		notifications
-PLUGIN_VERSION=		0.1.0
+PLUGIN_VERSION=		0.2.0
 PLUGIN_REVISION=	0
 PLUGIN_COMMENT=		Email, Telegram, ntfy and webhook alerts for logins and system events
 PLUGIN_MAINTAINER=	dean@deanfourie.me

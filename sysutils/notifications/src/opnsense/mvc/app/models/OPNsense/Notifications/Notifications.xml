@@ -26,6 +26,13 @@
                 <Default>0</Default>
                 <Required>Y</Required>
             </update_check>
+            <retry_hours type="IntegerField">
+                <Default>24</Default>
+                <MinimumValue>0</MinimumValue>
+                <MaximumValue>168</MaximumValue>
+                <Required>Y</Required>
+                <ValidationMessage>Enter a number of hours from 0 to 168 (one week).</ValidationMessage>
+            </retry_hours>
         </general>
         <events>
             <webgui_login type="BooleanField">
@@ -56,10 +63,25 @@
                 <Default>1</Default>
                 <Required>Y</Required>
             </privilege>
+            <ssh_reminder type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </ssh_reminder>
+            <ssh_reminder_interval type="IntegerField">
+                <Default>60</Default>
+                <MinimumValue>5</MinimumValue>
+                <MaximumValue>10080</MaximumValue>
+                <Required>Y</Required>
+                <ValidationMessage>Enter a number of minutes from 5 to 10080 (one week).</ValidationMessage>
+            </ssh_reminder_interval>
             <config_change type="BooleanField">
                 <Default>1</Default>
                 <Required>Y</Required>
             </config_change>
+            <firmware type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </firmware>
             <gateway type="BooleanField">
                 <Default>1</Default>
                 <Required>Y</Required>
